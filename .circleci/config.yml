@@ -1,0 +1,17 @@
+version: 2.1
+
+# Bootstrap config, so the CircleCI project has something to build. Replaced
+# by the full test, build and release config once the function exists.
+
+jobs:
+  bootstrap:
+    docker:
+      - image: cimg/go:1.26
+    steps:
+      - checkout
+      - run: go version
+
+workflows:
+  bootstrap:
+    jobs:
+      - bootstrap
