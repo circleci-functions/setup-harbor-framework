@@ -21,6 +21,21 @@ tasks:
     cmds:
       - go tool gotestsum --junitfile test-results/unit.xml -- ./...
 
+  acceptance:
+    desc: Run acceptance tests against the real uv release and PyPI (network required; safe to run locally)
+    cmds:
+      - go tool gotestsum --junitfile test-results/acceptance.xml --format standard-verbose -- -tags acceptance -timeout 20m ./acceptance/...
+
+  update-locks:
+    desc: Regenerate lock/locks/ with the pinned uv; pass versions to add, as in `task update-locks -- 0.29.0`
+    cmds:
+      - go run ./internal/cmd/update-locks {{.CLI_ARGS}}
+
+  update-uv:
+    desc: Pin a uv release and its checksums, as in `task update-uv -- 0.14.0`
+    cmds:
+      - go run ./internal/cmd/update-uv {{.CLI_ARGS}}
+
   tidy:
     desc: Tidy go.mod / go.sum
     cmds:
@@ -55,6 +70,36 @@ tasks:
     desc: Cross-compile setup-harbor-framework locally, without uploading
     cmds:
       - go tool release --name setup-harbor-framework --version v0.0.0-dryrun --dry-run
+
+  build-acceptance:
+    desc: Cross-compile the acceptance suite, so an executor with no Go can run it
+    cmds:
+      - |
+        set -eu
+        for platform in linux/amd64 darwin/arm64; do
+          os="${platform%/*}"; arch="${platform#*/}"
+          out="dist/acceptance/$os/$arch/acceptance"
+          # CGO_ENABLED=0 so the binary is static and runs on any Linux.
+          CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go test -c -tags acceptance -o "$out" ./acceptance
+          echo "built $out"
+        done
+
+  build-tools:
+    desc: >-
+      Cross-compile test2json and gotestsum, so an executor with no Go can turn
+      the packaged suite's output into the JUnit XML CircleCI collects.
+    cmds:
+      - |
+        set -eu
+        for platform in linux/amd64 darwin/arm64; do
+          os="${platform%/*}"; arch="${platform#*/}"
+          for tool in cmd/test2json gotest.tools/gotestsum; do
+            name="${tool##*/}"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -o "dist/tools/$os/$arch/$name" "$tool"
+          done
+          echo "built dist/tools/$os/$arch/{test2json,gotestsum}"
+        done
 
   ci:
     desc: Run everything CI runs (lint + test + dry-run)
