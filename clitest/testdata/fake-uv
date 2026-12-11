@@ -1,0 +1,39 @@
+#!/bin/sh
+# A stand-in for uv, so the CLI tests need no network: `venv` makes an empty
+# environment, and `pip install` gives it a harbor that reports the version
+# the requirements file pins. Like a real Python package can, that harbor also
+# writes a warning to stderr. Each call is logged to $FAKE_UV_LOG.
+set -eu
+log="${FAKE_UV_LOG:-/dev/null}"
+case "$1" in
+--version)
+	echo "uv 0.0.0 (fake)"
+	;;
+venv)
+	env=""
+	for a in "$@"; do env="$a"; done
+	mkdir -p "$env/bin"
+	printf '#!/bin/sh\n' >"$env/bin/python"
+	chmod +x "$env/bin/python"
+	echo "venv" >>"$log"
+	;;
+pip)
+	reqs=""
+	py=""
+	prev=""
+	for a in "$@"; do
+		[ "$prev" = "-r" ] && reqs="$a"
+		[ "$prev" = "--python" ] && py="$a"
+		prev="$a"
+	done
+	version=$(sed -n 's/^harbor\(\[[^]]*\]\)\{0,1\}==\([^ ]*\).*/\2/p' "$reqs" | head -1)
+	bin=$(dirname "$py")
+	printf '#!/bin/sh\necho "SyntaxWarning: invalid escape sequence" >&2\necho %s\n' "$version" >"$bin/harbor"
+	chmod +x "$bin/harbor"
+	echo "pip $version" >>"$log"
+	;;
+*)
+	echo "fake uv: unexpected arguments: $*" >&2
+	exit 2
+	;;
+esac
