@@ -15,6 +15,50 @@ executors:
   go:
     docker:
       - image: cimg/go:1.26
+  # bare-smoke runs the binary `build` cross-compiled, on an image with no Go
+  # and no Python, so it also proves the install needs neither.
+  base:
+    docker:
+      - image: cimg/base:stable
+  # For the smoke jobs: a VM, where Harbor's Docker environments run, and
+  # macOS, where PATH and linking differ from Linux. Windows is not supported.
+  machine:
+    machine:
+      image: ubuntu-2404:current
+  macos:
+    macos:
+      xcode: "16.4.0"
+
+commands:
+  smoke:
+    description: >-
+      Let setup-harbor-framework pick where harbor goes on this executor's real
+      PATH, then resolve `harbor` by name in a process that sourced nothing.
+
+      Everything runs from the workspace, so the executor needs no Go and no
+      checkout: the suite is a cross-compiled test binary, and test2json and
+      gotestsum turn its output into the JUnit CircleCI collects.
+    parameters:
+      platform:
+        type: string
+        description: The os/arch whose artifacts to run, e.g. linux/amd64.
+    steps:
+      - run:
+          name: Link harbor onto PATH and resolve it afterwards
+          command: |
+            mkdir -p test-results
+            ./dist/tools/<< parameters.platform >>/gotestsum \
+              --junitfile test-results/smoke.xml \
+              --format standard-verbose \
+              --raw-command -- \
+              ./dist/tools/<< parameters.platform >>/test2json \
+                -p acceptance \
+                ./dist/acceptance/<< parameters.platform >>/acceptance \
+                -test.v=test2json -test.run TestAcceptance_LinksOntoTheRealPath
+          environment:
+            SETUP_HARBOR_FRAMEWORK_BINARY: ./dist/setup-harbor-framework/<< parameters.platform >>/setup-harbor-framework
+      - store_test_results:
+          path: test-results
 
 jobs:
   test:
@@ -49,10 +93,59 @@ jobs:
             - setup-harbor-framework-go-{{ checksum "go.sum" }}-
             - setup-harbor-framework-go-
       - run: task dry-run
+      # The suite as a binary, plus the tools to report it, so an executor with
+      # no Go can run and record it.
+      - run: task build-acceptance
+      - run: task build-tools
       - persist_to_workspace:
           root: .
           paths:
             - dist
+
+  # The real uv release and real PyPI downloads, and a real task-agent: the
+  # cache round trip runs against the job's own cache, since the in-memory
+  # stand-in can't hold the symlinks uv's Python installs contain.
+  acceptance:
+    executor: go
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - setup-harbor-framework-go-{{ checksum "go.sum" }}-
+            - setup-harbor-framework-go-
+      - run:
+          name: Run acceptance tests
+          command: task acceptance
+          environment:
+            TOOLKIT_CACHE_MODE: live
+      - store_test_results:
+          path: test-results
+
+  # Each of these runs the packaged suite against the packaged artifact, so the
+  # executor needs no Go and no checkout.
+  bare-smoke:
+    executor: base
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: linux/amd64
+
+  smoke-machine:
+    executor: machine
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: linux/amd64
+
+  smoke-macos:
+    executor: macos
+    steps:
+      - attach_workspace:
+          at: .
+      - smoke:
+          platform: darwin/arm64
 
 workflows:
   test-publish:
@@ -61,6 +154,13 @@ workflows:
     jobs:
       - test
       - build
+      - acceptance
+      - bare-smoke:
+          requires: [build]
+      - smoke-machine:
+          requires: [build]
+      - smoke-macos:
+          requires: [build]
       - toolkit/release-pr:
           name: release-pr
           executor: go
@@ -69,7 +169,10 @@ workflows:
           serial-group: << pipeline.project.slug >>/release-pr
           requires: &release-requires
             - test
-            - build
+            - acceptance
+            - bare-smoke
+            - smoke-machine
+            - smoke-macos
           context: [github-release]
           filters:
             branches:
@@ -85,8 +188,8 @@ workflows:
             branches:
               only: main
 
-  # Triggered by hand: the pre-release is what gets tested. Only maintainers
-  # can publish one.
+  # Triggered by hand, so it skips the smoke jobs: the pre-release is what gets
+  # tested. Only maintainers can publish one.
   prerelease:
     when: << pipeline.parameters.prerelease >>
     jobs:
