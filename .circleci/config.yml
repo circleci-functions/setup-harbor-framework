@@ -14,7 +14,7 @@ parameters:
 executors:
   go:
     docker:
-      - image: cimg/go:1.26
+      - image: cimg/go:1.27
   # bare-smoke runs the binary `build` cross-compiled, on an image with no Go
   # and no Python, so it also proves the install needs neither.
   base:
